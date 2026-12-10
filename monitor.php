@@ -1,11 +1,7 @@
 <?php
-session_start();
 include 'config.php';
-
-if (!isset($_SESSION['user'])) {
-    header("Location: index.php");
-    exit;
-}
+require_once 'auth.php';      // sudah memanggil session_start()
+require_page_access();        // role "user" otomatis dilempar ke history_maintenance.php
 
 $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
 ?>
@@ -303,7 +299,10 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
                     <span class="badge-count" id="totalAlertCount">0</span>
                 </div>
 
-                <span class="text-white me-3"><?= $_SESSION['user']['name']; ?></span>
+                <span class="text-white me-3">
+                    <?= e($_SESSION['user']['name']); ?>
+                    <span class="badge bg-<?= is_superadmin() ? 'danger' : 'primary' ?> ms-1"><?= e(ROLE_LABEL[current_role()]) ?></span>
+                </span>
 
                 <a href="logout_user.php" class="btn btn-danger btn-sm">
                     Logout
@@ -320,7 +319,7 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
             <div class="dropdown mb-3">
 
                 <button class="btn btn-secondary dropdown-toggle w-100" data-bs-toggle="dropdown">
-                    <span class="text-label">Plant <?= $plant ?></span>
+                    <span class="text-label">Plant <?= e($plant) ?></span>
                 </button>
 
                 <ul class="dropdown-menu w-100">
@@ -351,26 +350,14 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
 
             <hr>
 
-            <a href="history_maintenance.php">
-                📋 <span class="text-label">History Maintenance</span>
-            </a>
-
-            <a href="history_rework.php">
-                🔄 <span class="text-label">History Rework</span>
-            </a>
-
-            <a href="maintenance_dashboard.php">
-                📊 <span class="text-label">Maintenance Dashboard</span>
-            </a>
-
-            <hr>
+            <?php render_sidebar_menu(); /* History, Rework, Dashboard, garis, User Control (superadmin) */ ?>
 
         </div>
 
         <div class="content-area">
 
             <h3 class="mb-3 text-center">
-                Production Process Monitoring : <?= ucfirst($plant) ?>
+                Production Process Monitoring : <?= e(ucfirst($plant)) ?>
             </h3>
 
             <div class="text-center mb-1">
@@ -464,38 +451,6 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
         </div>
     </div>
 
-    <!-- =========================
-         MODAL KIRIM INFO KE PICKING YARD / MAINTENANCE
-    ========================= -->
-    <div class="modal fade" id="notifyModal" tabindex="-1" data-bs-backdrop="static">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content">
-
-                <div class="modal-header bg-primary text-white">
-                    <h5 class="modal-title">
-                        <i class="fas fa-paper-plane"></i> Kirim Info ke <span id="notifyTargetLabel"></span>
-                    </h5>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-
-                <div class="modal-body">
-                    <div class="mb-2 small text-muted">
-                        Proses: <b id="notifyMachineLabel"></b> &middot; Plant <span id="notifyPlantLabel"></span>
-                    </div>
-                    <textarea id="notifyMessage" class="form-control" rows="4" maxlength="255"
-                        placeholder="Tulis pesan untuk dikirim..."></textarea>
-                    <div class="text-danger small mt-1" id="notifyError"></div>
-                </div>
-
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batalkan</button>
-                    <button type="button" class="btn btn-primary" id="notifySendBtn">Kirim</button>
-                </div>
-
-            </div>
-        </div>
-    </div>
-
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
     <script>
@@ -505,7 +460,7 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
         // Dipakai khusus untuk kunci conveyor, terpisah dari abnormalMachinesList
         // (yang tetap hanya status 2 untuk panel notifikasi & navbar).
         let unfinishedMachinesList = [];
-        let currentPlant = "<?= $plant ?>";
+        let currentPlant = <?= json_encode($plant) ?>;
         let hasInitialLoad = false;
         let soundEnabled = true;
         let reworkMode = false;
@@ -1080,75 +1035,6 @@ $plant = isset($_GET['plant']) ? $_GET['plant'] : 'assembly';
                     }
                 });
         }
-
-        // =======================
-        // KIRIM INFO KE PICKING YARD / MAINTENANCE
-        // Tombol .btn-notify dirender oleh dashboard_data.php di card yang STOPPED.
-        // Pakai delegasi event karena isi #dashboard di-reload tiap 2.5 detik.
-        // =======================
-        const NOTIFY_LABEL = {
-            picking_yard: "Picking Yard",
-            maintenance: "Maintenance"
-        };
-        let notifyCtx = null;
-
-        $(document).on("click", ".btn-notify", function() {
-            notifyCtx = {
-                target: this.dataset.target,
-                plant: this.dataset.plant,
-                machine: this.dataset.machine
-            };
-
-            document.getElementById("notifyTargetLabel").textContent = NOTIFY_LABEL[notifyCtx.target] || "";
-            document.getElementById("notifyMachineLabel").textContent = notifyCtx.machine;
-            document.getElementById("notifyPlantLabel").textContent = notifyCtx.plant;
-            document.getElementById("notifyMessage").value = "";
-            document.getElementById("notifyError").textContent = "";
-            document.getElementById("notifySendBtn").disabled = false;
-
-            bootstrap.Modal.getOrCreateInstance(document.getElementById("notifyModal")).show();
-        });
-
-        document.getElementById("notifySendBtn").addEventListener("click", function() {
-            if (!notifyCtx) return;
-
-            const msg = document.getElementById("notifyMessage").value.trim();
-            const errEl = document.getElementById("notifyError");
-
-            if (msg === "") {
-                errEl.textContent = "Pesan tidak boleh kosong.";
-                return;
-            }
-
-            const btn = this;
-            btn.disabled = true;
-            errEl.textContent = "";
-
-            fetch("send_notify.php", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/x-www-form-urlencoded"
-                    },
-                    body: `target=${encodeURIComponent(notifyCtx.target)}` +
-                        `&plant=${encodeURIComponent(notifyCtx.plant)}` +
-                        `&machine_name=${encodeURIComponent(notifyCtx.machine)}` +
-                        `&message=${encodeURIComponent(msg)}`
-                })
-                .then(res => res.json())
-                .then(data => {
-                    if (data.status === "success") {
-                        bootstrap.Modal.getInstance(document.getElementById("notifyModal")).hide();
-                        alert("Info terkirim ke " + (NOTIFY_LABEL[notifyCtx.target] || ""));
-                    } else {
-                        errEl.textContent = data.message || "Gagal mengirim info.";
-                        btn.disabled = false;
-                    }
-                })
-                .catch(() => {
-                    errEl.textContent = "Gagal terhubung ke server.";
-                    btn.disabled = false;
-                });
-        });
     </script>
 
 </body>

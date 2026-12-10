@@ -63,6 +63,25 @@ if ($filterType === 'daily' && $filterValue) {
     $where[] = "YEAR(ml.waktu_mulai)='" . intval($filterValue) . "'";
 }
 
+// Filter tambahan: plant, process (machine) tertentu, kategori machine, kategori engine (0 / kosong = semua)
+$machineId  = (int)($_GET['machineId'] ?? 0);
+$catMachine = (int)($_GET['catMachine'] ?? 0);
+$catEngine  = (int)($_GET['catEngine'] ?? 0);
+
+$plantFilter = trim($_GET['plant'] ?? '');
+if ($plantFilter !== '') {
+    $where[] = "m.plant = '" . $conn->real_escape_string($plantFilter) . "'";
+}
+if ($machineId > 0) {
+    $where[] = "ml.machine_id = " . $machineId;
+}
+if ($catMachine > 0) {
+    $where[] = "ml.category_machine_id = " . $catMachine;
+}
+if ($catEngine > 0) {
+    $where[] = "ml.category_engine_id = " . $catEngine;
+}
+
 if ($where) {
     $sql .= " WHERE " . implode(" AND ", $where);
 }
@@ -105,8 +124,8 @@ while ($row = $result->fetch_assoc()) {
     $html .= "<tr>";
 
     $html .= "<td>{$no}</td>";
-    $html .= "<td class='machine-col'>{$row['machine_name']}</td>";
     $html .= "<td>{$row['plant']}</td>";
+    $html .= "<td class='machine-col'>{$row['machine_name']}</td>";
     $html .= "<td>" . kategoriBadge($row['category_machine_name']) . "</td>";
     $html .= "<td class='text-limit'>" . ($row['kerusakan_machine'] ?: '-') . "</td>";
     $html .= "<td class='text-limit'>" . ($row['perbaikan_machine'] ?: '-') . "</td>";

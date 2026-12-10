@@ -86,11 +86,8 @@ foreach ($rows as $row) {
         $color = "danger";
         $statusText = "STOPPED";
 
-        $dMachine = htmlspecialchars($row['machine_name'], ENT_QUOTES);
-        $dPlant   = htmlspecialchars($row['plant'], ENT_QUOTES);
-
         $button = "
-        <div class='d-flex flex-column align-items-center gap-1 mt-2'>
+        <div class='d-flex flex-column align-items-center mt-2'>
             <button 
                 class='btn btn-warning btn-sm'
                 onclick=\"confirmMaintenance(
@@ -99,20 +96,6 @@ foreach ($rows as $row) {
                     '" . addslashes($row['plant']) . "'
                 )\">
                 Konfirmasi Perbaikan
-            </button>
-            <button type='button'
-                class='btn btn-sm btn-outline-warning btn-notify'
-                data-target='picking_yard'
-                data-plant='$dPlant'
-                data-machine='$dMachine'>
-                Kirim info ke Picking Yard
-            </button>
-            <button type='button'
-                class='btn btn-sm btn-outline-success btn-notify'
-                data-target='maintenance'
-                data-plant='$dPlant'
-                data-machine='$dMachine'>
-                Kirim info ke Maintenance
             </button>
         </div>
         ";

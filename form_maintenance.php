@@ -194,7 +194,16 @@ $engine_type = $_POST['engine_type'] ?? ($_GET['engine_name'] ?? null);
    KATEGORI PROBLEM (master: tabel problem_category)
 =========================*/
 $kategori_list = [];
-$res_kat = $conn->query("SELECT id, name FROM problem_category WHERE is_active = 1 ORDER BY sort_order, id");
+try {
+    // request_target = tujuan request kategori itu (picking_yard / maintenance / NULL)
+    $res_kat = $conn->query("SELECT id, name, request_target FROM problem_category WHERE is_active = 1 ORDER BY sort_order, id");
+} catch (Throwable $e) {
+    $res_kat = false; // kolom request_target belum ada (jidouka_request.sql belum dijalankan)
+}
+if (!$res_kat) {
+    $res_kat = $conn->query("SELECT id, name FROM problem_category WHERE is_active = 1 ORDER BY sort_order, id");
+}
+$request_target_label = ['picking_yard' => 'Picking Yard', 'maintenance' => 'Maintenance'];
 if ($res_kat) {
     while ($k = $res_kat->fetch_assoc()) $kategori_list[] = $k;
 }
@@ -221,7 +230,43 @@ $kategori_cadangan = ['#6610f2', '#fd7e14', '#20c997', '#6c757d', '#e83e8c'];
 foreach ($kategori_list as $i => $k) {
     $c = $kategori_warna[strtolower(trim($k['name']))] ?? $kategori_cadangan[$i % count($kategori_cadangan)];
     $style = $c ? ' style="background-color:' . $c . ';color:#fff"' : '';
-    $kategori_options .= '<option value="' . (int)$k['id'] . '" data-color="' . $c . '"' . $style . '>' . htmlspecialchars($k['name']) . '</option>';
+    $route = $k['request_target'] ?? '';
+    $route_attr = isset($request_target_label[$route])
+        ? ' data-target="' . $route . '" data-target-label="' . $request_target_label[$route] . '"'
+        : '';
+    $kategori_options .= '<option value="' . (int)$k['id'] . '" data-color="' . $c . '"' . $route_attr . $style . '>' . htmlspecialchars($k['name']) . '</option>';
+}
+
+// =========================
+// REQUEST YANG SUDAH ADA (sesi maintenance yang sedang berjalan)
+// Dipakai untuk memulihkan tombol Request/Konfirmasi saat halaman dibuka ulang
+// dan untuk aturan submit di bawah.
+// =========================
+$existing_requests = ['engine' => null, 'machine' => null];
+$stmt = $conn->prepare("SELECT id FROM maintenance_logs WHERE machine_id = ? AND waktu_selesai IS NULL ORDER BY id DESC LIMIT 1");
+$stmt->bind_param("i", $machine_id);
+$stmt->execute();
+$open_log = $stmt->get_result()->fetch_assoc();
+if ($open_log) {
+    try {
+        $stmt = $conn->prepare("SELECT section, status, target, category_id, engine_type, engine_serial, problem,
+                                       DATE_FORMAT(confirmed_at, '%H:%i') AS confirmed_hm
+                                FROM machine_request WHERE maintenance_log_id = ?");
+        $open_log_id = (int)$open_log['id'];
+        $stmt->bind_param("i", $open_log_id);
+        $stmt->execute();
+        $res_rq = $stmt->get_result();
+        while ($rq = $res_rq->fetch_assoc()) {
+            if (isset($existing_requests[$rq['section']])) continue;
+            if (array_key_exists($rq['section'], $existing_requests)) {
+                $rq['target_label'] = $request_target_label[$rq['target']] ?? $rq['target'];
+                $rq['category_id']  = (int)$rq['category_id'];
+                $existing_requests[$rq['section']] = $rq;
+            }
+        }
+    } catch (Throwable $e) {
+        // tabel machine_request belum ada (jidouka_request.sql belum dijalankan): form tetap jalan tanpa request
+    }
 }
 
 // =========================
@@ -248,6 +293,29 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     // Validasi required (semua field + foto wajib diisi sesuai jenis laporan)
     $needMachine = ($perbaikan_type == 'machine' || $perbaikan_type == 'both');
     $needEngine  = ($perbaikan_type == 'engine'  || $perbaikan_type == 'both');
+
+    // Request: yang masih menunggu harus dikonfirmasi dulu sebelum submit.
+    // Request yang sudah terkirim mengunci isian terkait (tipe mesin, serial, kategori, problem).
+    foreach (['engine' => $needEngine, 'machine' => $needMachine] as $sec => $needed) {
+        $rq = $existing_requests[$sec];
+        if (!$rq) continue;
+        $nama = ($sec === 'engine') ? 'engine' : 'machine/tools';
+        if (!$needed) {
+            die("Jenis laporan harus mencakup $nama karena bagian ini sudah direquest.");
+        }
+        if ($rq['status'] !== 'delivered') {
+            die("Request $nama belum dikonfirmasi. Klik Konfirmasi setelah barang diterima.");
+        }
+        if ($sec === 'engine') {
+            $engine_type      = $rq['engine_type'];
+            $engine_serial    = $rq['engine_serial'];
+            $kerusakan_engine = $rq['problem'];
+            $kategori_engine  = (int)$rq['category_id'];
+        } else {
+            $kerusakan_machine = $rq['problem'];
+            $kategori_machine  = (int)$rq['category_id'];
+        }
+    }
 
     if ($needMachine) {
         if (empty(trim($kerusakan_machine ?? '')) || empty(trim($perbaikan_machine ?? ''))) {
@@ -576,6 +644,32 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
             background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23ffffff' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e");
         }
 
+        /* Request ke Picking Yard / tujuan lain */
+        .request-box {
+            border: 1px dashed #ced4da;
+            border-radius: 10px;
+            padding: .6rem .75rem;
+            background: #fafbfc;
+        }
+
+        .request-box .request-status {
+            font-size: .85rem;
+            font-weight: 600;
+        }
+
+        .request-box .request-hint {
+            margin-top: .4rem;
+        }
+
+        .form-control[readonly] {
+            background-color: #e9ecef;
+        }
+
+        .kategori-select.locked {
+            pointer-events: none;
+            opacity: .85;
+        }
+
         @media (max-width: 575.98px) {
             .type-option small {
                 display: none;
@@ -800,6 +894,14 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                             </div>
                         </div>
 
+                        <div class="request-box mb-3" data-section="engine">
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <button type="button" class="btn btn-primary btn-request" disabled><i class="bi bi-send"></i> Request</button>
+                                <button type="button" class="btn btn-success btn-confirm-request" disabled><i class="bi bi-check2-square"></i> Konfirmasi</button>
+                                <span class="badge text-bg-secondary request-status">Belum direquest</span>
+                            </div>
+                            <div class="form-text request-hint"></div>
+                        </div>
                         <div class="mb-3">
                             <label class="form-label">Corrective Action <span class="req">*</span></label>
                             <textarea name="perbaikan_engine" rows="3" class="form-control" placeholder="Jelaskan tindakan perbaikan yang dilakukan" data-label="Corrective action (Engine)"></textarea>
@@ -839,6 +941,14 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                             </div>
                         </div>
 
+                        <div class="request-box mb-3" data-section="machine">
+                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                <button type="button" class="btn btn-primary btn-request" disabled><i class="bi bi-send"></i> Request</button>
+                                <button type="button" class="btn btn-success btn-confirm-request" disabled><i class="bi bi-check2-square"></i> Konfirmasi</button>
+                                <span class="badge text-bg-secondary request-status">Belum direquest</span>
+                            </div>
+                            <div class="form-text request-hint"></div>
+                        </div>
                         <div class="mb-3">
                             <label class="form-label">Corrective Action <span class="req">*</span></label>
                             <textarea name="perbaikan_machine" rows="3" class="form-control" placeholder="Jelaskan tindakan perbaikan yang dilakukan" data-label="Corrective action (Machine/Tools)"></textarea>
@@ -895,6 +1005,13 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
         const submitBtnHtml = submitBtn.innerHTML;
         const missingText = document.getElementById('missingText');
         const typeHint = document.getElementById('typeHint');
+        // Request ke Picking Yard / tujuan lain (state dari server, dipulihkan kalau halaman dibuka ulang)
+        const MACHINE_ID = <?= (int)$machine_id ?>;
+        const REQ = <?= json_encode($existing_requests, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+        const SEC_LABEL = {
+            engine: 'Engine',
+            machine: 'Machine/Tools'
+        };
 
         // Timer durasi maintenance (nilai awal dari waktu server)
         let elapsedSec = <?= (int)$elapsed_sec ?>;
@@ -953,6 +1070,11 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                 missing.push('Tipe mesin (pilih dari daftar)');
             }
 
+            // Request yang masih menunggu wajib dikonfirmasi dulu (berlaku untuk engine, machine/tools, maupun keduanya)
+            ['engine', 'machine'].forEach(sec => {
+                if (REQ[sec] && REQ[sec].status === 'requested') missing.push('Konfirmasi request ' + SEC_LABEL[sec]);
+            });
+            updateAllRequestUI();
             submitBtn.disabled = missing.length > 0;
             if (missing.length === 0) {
                 setMissing('Semua data sudah lengkap.', true);
@@ -1302,6 +1424,187 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
         document.addEventListener('click', e => {
             if (!engineInput.contains(e.target)) suggestionBox.innerHTML = '';
         });
+
+        // =========================
+        // REQUEST / KONFIRMASI
+        // Request: kirim tipe mesin, serial number, kategori & problem ke halaman tujuan (sesuai kategori),
+        //          alarm aktif di sana, isian terkunci.
+        // Konfirmasi: barang sudah diterima -> alarm mati, status di tujuan jadi "terkirim".
+        // Request bersifat opsional; kalau sudah direquest, wajib dikonfirmasi sebelum submit.
+        // =========================
+        function reqFields(sec) {
+            const scope = sec === 'engine' ? engineForm : machineForm;
+            return {
+                category: scope.querySelector('.kategori-select'),
+                problem: scope.querySelector('.problem-input'),
+                type: sec === 'engine' ? document.getElementById('engine_type') : null,
+                serial: sec === 'engine' ? document.getElementById('engine_serial') : null
+            };
+        }
+
+        function reqBox(sec) {
+            return document.querySelector('.request-box[data-section="' + sec + '"]');
+        }
+
+        function lockSection(sec) {
+            const f = reqFields(sec);
+            [f.problem, f.type, f.serial].forEach(el => {
+                if (el) el.readOnly = true;
+            });
+            f.category.classList.add('locked');
+            f.category.tabIndex = -1;
+            if (sec === 'engine') {
+                suggestionBox.innerHTML = '';
+                engineHint.classList.add('d-none');
+            }
+        }
+
+        function syncTypeRadios() {
+            // Bagian yang sudah direquest tidak boleh hilang dari jenis laporan
+            document.getElementById('type_engine').disabled = !!REQ.machine;
+            document.getElementById('type_machine').disabled = !!REQ.engine;
+        }
+
+        function updateRequestUI(sec) {
+            const box = reqBox(sec);
+            if (!box) return;
+            const btnReq = box.querySelector('.btn-request');
+            const btnCfm = box.querySelector('.btn-confirm-request');
+            const badge = box.querySelector('.request-status');
+            const hint = box.querySelector('.request-hint');
+            const busy = !!box.dataset.busy;
+            const rq = REQ[sec];
+            const setBadge = (cls, text) => {
+                badge.className = 'badge request-status ' + cls;
+                badge.textContent = text;
+            };
+
+            if (rq) {
+                btnReq.disabled = true;
+                if (rq.status === 'requested') {
+                    btnCfm.disabled = busy;
+                    setBadge('text-bg-warning', 'Sudah direquest');
+                    hint.textContent = 'Alarm aktif di ' + rq.target_label + '. Klik Konfirmasi setelah barang diterima.';
+                } else {
+                    btnCfm.disabled = true;
+                    setBadge('text-bg-success', 'Terkirim' + (rq.confirmed_hm ? ' · ' + rq.confirmed_hm : ''));
+                    hint.textContent = 'Barang sudah dikonfirmasi diterima. Alarm di ' + rq.target_label + ' mati.';
+                }
+                return;
+            }
+
+            btnCfm.disabled = true;
+            setBadge('text-bg-secondary', 'Belum direquest');
+            const f = reqFields(sec);
+            const opt = f.category.selectedOptions[0];
+            const targetLabel = (opt && opt.dataset.targetLabel) || '';
+            const filled = f.category.value !== '' && f.problem.value.trim() !== '' &&
+                (sec !== 'engine' || (engineInputHasValue() && engineValid && f.serial.value.trim() !== ''));
+
+            let ok = false;
+            if (f.category.value !== '' && !targetLabel) {
+                hint.textContent = 'Kategori ini tidak memiliki tujuan request.';
+            } else if (!filled) {
+                hint.textContent = sec === 'engine' ?
+                    'Lengkapi tipe mesin, serial number, kategori, dan problem untuk mengaktifkan Request.' :
+                    'Lengkapi kategori dan problem untuk mengaktifkan Request.';
+            } else {
+                ok = true;
+                hint.textContent = 'Tujuan: ' + targetLabel + '. Request bersifat opsional.';
+            }
+            btnReq.disabled = !ok || busy;
+        }
+
+        function updateAllRequestUI() {
+            ['engine', 'machine'].forEach(updateRequestUI);
+        }
+
+        async function sendRequest(sec, action) {
+            const box = reqBox(sec);
+            if (box.dataset.busy) return;
+            const f = reqFields(sec);
+            const body = new URLSearchParams({
+                action,
+                machine_id: MACHINE_ID,
+                section: sec
+            });
+            if (action === 'request') {
+                body.set('category_id', f.category.value);
+                body.set('problem', f.problem.value.trim());
+                if (sec === 'engine') {
+                    body.set('engine_type', f.type.value.trim());
+                    body.set('engine_serial', f.serial.value.trim());
+                }
+            }
+            box.dataset.busy = '1';
+            updateRequestUI(sec);
+            try {
+                const res = await fetch('request_action.php', {
+                    method: 'POST',
+                    body,
+                    credentials: 'same-origin'
+                });
+                const data = await res.json();
+                if (data.status !== 'success') throw new Error(data.message || 'Gagal memproses request.');
+                if (action === 'request') {
+                    REQ[sec] = data.request;
+                    lockSection(sec);
+                    syncTypeRadios();
+                } else {
+                    REQ[sec].status = 'delivered';
+                    REQ[sec].confirmed_hm = data.request.confirmed_hm || '';
+                }
+            } catch (err) {
+                alert(err instanceof SyntaxError ? 'Gagal terhubung ke server.' : (err.message || 'Gagal terhubung ke server.'));
+            } finally {
+                delete box.dataset.busy;
+                validateForm();
+            }
+        }
+
+        document.querySelectorAll('.request-box').forEach(box => {
+            const sec = box.dataset.section;
+            box.querySelector('.btn-request').addEventListener('click', () => {
+                const opt = reqFields(sec).category.selectedOptions[0];
+                const label = (opt && opt.dataset.targetLabel) || 'tujuan';
+                if (confirm('Kirim request ke ' + label + '?\nSetelah dikirim, isian ' + SEC_LABEL[sec] + ' (tipe mesin, serial, kategori, problem) tidak bisa diubah.')) {
+                    sendRequest(sec, 'request');
+                }
+            });
+            box.querySelector('.btn-confirm-request').addEventListener('click', () => {
+                if (confirm('Konfirmasi barang sudah diterima? Alarm di ' + REQ[sec].target_label + ' akan dimatikan.')) {
+                    sendRequest(sec, 'confirm');
+                }
+            });
+        });
+
+        // Pulihkan isian & status kalau halaman dibuka ulang saat request sudah ada
+        (function initRequests() {
+            ['engine', 'machine'].forEach(sec => {
+                const rq = REQ[sec];
+                if (!rq) return;
+                const f = reqFields(sec);
+                f.category.value = String(rq.category_id);
+                paintKategori(f.category);
+                f.problem.value = rq.problem;
+                if (sec === 'engine') {
+                    f.type.value = rq.engine_type || '';
+                    f.serial.value = rq.engine_serial || '';
+                    engineValid = true;
+                }
+                lockSection(sec);
+            });
+            syncTypeRadios();
+            const type = (REQ.engine && REQ.machine) ? 'both' : REQ.engine ? 'engine' : REQ.machine ? 'machine' : null;
+            if (type) {
+                const r = document.getElementById('type_' + type);
+                r.checked = true;
+                r.dispatchEvent(new Event('change')); // tampilkan form & jalankan validasi
+                document.querySelectorAll('.problem-input').forEach(ta => ta.dispatchEvent(new Event('input'))); // textarea menyesuaikan tinggi
+            } else {
+                updateAllRequestUI();
+            }
+        })();
     </script>
 </body> 
 

@@ -1,31 +1,22 @@
 <?php
-session_start();
 include 'config.php';
+require_once 'auth.php';   // sudah memanggil session_start()
 
-// Izinkan akses untuk user ATAU admin
-$is_user  = isset($_SESSION['user']);
-$is_admin = isset($_SESSION['admin_id']);
-
-if (!$is_user && !$is_admin) {
-    header("Location: index.php");
-    exit;
-}
-
-// Tentukan halaman kembali.
-// Prioritas: parameter ?from= -> referer -> session.
-// (Tidak hanya cek session admin, karena session admin & user bisa aktif bersamaan di browser yang sama)
+// Halaman ini bisa dibuka dari 2 sistem login:
+//  1. Login monitoring ($_SESSION['user'])  → dicek role & menu lewat auth.php
+//  2. Login admin lama ($_SESSION['admin_id'], dari dashboard_admin.php) → tetap boleh,
+//     tombol Back kembali ke dashboard_admin.php
+// Parameter ?from=admin dipakai kalau kedua session aktif bersamaan di 1 browser.
 $from = $_GET['from'] ?? '';
-if (!in_array($from, ['user', 'admin'], true)) {
-    $ref = basename(parse_url($_SERVER['HTTP_REFERER'] ?? '', PHP_URL_PATH) ?? '');
-    if ($ref === 'dashboard_admin.php')  $from = 'admin';
-    elseif ($ref === 'monitor.php')      $from = 'user';
-    else                                 $from = $is_user ? 'user' : 'admin';
-}
-// Pastikan role yang dipilih memang punya session
-if ($from === 'admin' && !$is_admin) $from = 'user';
-if ($from === 'user'  && !$is_user)  $from = 'admin';
+$legacy_admin = isset($_SESSION['admin_id'])
+    && (!isset($_SESSION['user']) || $from === 'admin');
 
-$back_url = ($from === 'admin') ? "dashboard_admin.php" : "monitor.php";
+if ($legacy_admin) {
+    $from = 'admin';          // dibawa terus saat Filter/Reset
+} else {
+    require_page_access();
+    $from = '';
+}
 
 // Filter
 $plant_filter = isset($_GET['plant']) ? $_GET['plant'] : '';
@@ -197,11 +188,18 @@ function formatDuration($sec)
 
 <body>
 
+    <!-- BAR USER: ← Monitoring (admin/superadmin) atau tab menu (user), nama + role + Logout -->
+    <?php if (!$legacy_admin) render_user_bar(); ?>
+
     <div class="container-fluid mt-4 mb-5 px-4">
 
         <!-- HEADER -->
         <div class="page-header d-flex justify-content-between align-items-center mb-4">
-            <a href="<?= $back_url ?>" class="btn btn-light btn-sm">← Back</a>
+            <?php if ($legacy_admin): ?>
+                <a href="dashboard_admin.php" class="btn btn-light btn-sm">← Back</a>
+            <?php else: ?>
+                <div style="width:100px;"></div>
+            <?php endif; ?>
             <h4 class="m-0"><i class="fas fa-history me-2"></i>History Rework</h4>
             <div style="width:100px;"></div>
         </div>
@@ -231,7 +229,7 @@ function formatDuration($sec)
                     <button type="submit" class="btn btn-warning w-100">
                         <i class="fas fa-search me-1"></i> Filter
                     </button>
-                    <a href="history_rework.php?from=<?= urlencode($from) ?>" class="btn btn-outline-secondary w-100">Reset</a>
+                    <a href="history_rework.php<?= $from !== '' ? '?from=' . urlencode($from) : '' ?>" class="btn btn-outline-secondary w-100">Reset</a>
                 </div>
             </form>
         </div>
@@ -348,4 +346,4 @@ function formatDuration($sec)
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 
-</html> 
+</html>

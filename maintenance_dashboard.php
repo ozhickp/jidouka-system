@@ -1,11 +1,7 @@
 <?php
-session_start();
 include 'config.php';
-
-if (!isset($_SESSION['user'])) {
-    header("Location: index.php");
-    exit;
-}
+require_once 'auth.php';   // sudah memanggil session_start()
+require_page_access();     // cek login + hak akses menu
 
 function formatDuration($minutes)
 {
@@ -204,10 +200,22 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
             font-style: normal;
         }
 
+        .topbar-left,
         .topbar-right {
             display: flex;
             align-items: center;
             gap: 8px;
+        }
+
+        .topbar-left {
+            gap: 14px;
+        }
+
+        .topbar-sep {
+            width: 1px;
+            height: 22px;
+            background: #e2e8f0;
+            margin: 0 4px;
         }
 
         .plant-sel {
@@ -559,7 +567,10 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
 
     <!-- Topbar -->
     <div class="topbar">
-        <div class="brand">Maintenance <em>Performance</em> Dashboard</div>
+        <div class="topbar-left">
+            <?php render_user_nav('light', false); /* ← Monitoring (admin) / tab menu (user) */ ?>
+            <div class="brand">Maintenance <em>Performance</em> Dashboard</div>
+        </div>
         <div class="topbar-right">
             <form method="get" style="margin:0; display:flex; gap:8px">
                 <select name="month" class="plant-sel" onchange="this.form.submit()">
@@ -581,7 +592,8 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
                     <?php endforeach; ?>
                 </select>
             </form>
-            <a href="monitor.php" class="btn-back">← Back</a>
+            <span class="topbar-sep"></span>
+            <?php render_user_account('light'); /* nama + role + Logout */ ?>
         </div>
     </div>
 

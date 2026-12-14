@@ -105,6 +105,18 @@ foreach ($rows as $row) {
     if ($row['status'] == 3) {
         $color = "warning";
         $statusText = "MAINTENANCE";
+
+        /* Form maintenance sudah berjalan (mis. halaman ter-refresh / tertutup).
+           Tombol ini membuka form yang sama; isian terakhir dipulihkan otomatis
+           dan durasi maintenance tetap lanjut dari waktu mulai aslinya. */
+        $button = "
+        <div class='d-flex flex-column align-items-center mt-2'>
+            <a href='form_maintenance.php?machine_id=" . (int)$row['id'] . "'
+               class='btn btn-warning btn-sm'>
+                <i class='fas fa-pen-to-square'></i> Lanjutkan Pengisian Form
+            </a>
+        </div>
+        ";
     }
 
     echo "

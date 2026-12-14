@@ -1,11 +1,7 @@
 <?php
 include 'config.php';
-session_start();
-
-if (!isset($_SESSION['user'])) {
-    header("Location: index.php");
-    exit;
-}
+require_once 'auth.php';   // sudah memanggil session_start()
+require_page_access();     // cek login + role (halaman ini hanya untuk admin / superadmin)
 
 if (!isset($_GET['machine_id'])) {
     header("Location: monitor.php");
@@ -270,6 +266,78 @@ if ($open_log) {
 }
 
 // =========================
+// DRAFT ISIAN FORM (tabel maintenance_draft, lihat migration_draft.sql)
+// Isian disimpan otomatis selagi diketik, jadi kalau halaman ter-refresh / tertutup
+// user bisa lanjut lewat tombol "Lanjutkan Pengisian Form" di monitor.php.
+// Foto tidak ikut disimpan (baru diunggah saat submit). Kalau tabel belum ada,
+// form tetap jalan seperti biasa tanpa draft.
+// =========================
+const DRAFT_FIELDS_TEXT = [
+    'engine_type',
+    'engine_serial',
+    'kerusakan_engine',
+    'perbaikan_engine',
+    'kerusakan_machine',
+    'perbaikan_machine'
+];
+
+// Simpan draft (dipanggil lewat fetch / sendBeacon dari halaman ini)
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && ($_POST['action'] ?? '') === 'save_draft') {
+    header('Content-Type: application/json');
+    if (!$open_log) {
+        echo json_encode(['status' => 'error', 'message' => 'Tidak ada maintenance yang berjalan']);
+        exit;
+    }
+    $draft = [];
+    foreach (DRAFT_FIELDS_TEXT as $f) {
+        $draft[$f] = mb_substr((string)($_POST[$f] ?? ''), 0, 5000);
+    }
+    $t = $_POST['perbaikan_type'] ?? '';
+    $draft['perbaikan_type']  = in_array($t, ['engine', 'machine', 'both'], true) ? $t : '';
+    $draft['engine_valid']    = ($_POST['engine_valid'] ?? '') === '1' ? 1 : 0;
+    foreach (['kategori_engine', 'kategori_machine'] as $f) {
+        $v = (int)($_POST[$f] ?? 0);
+        $draft[$f] = in_array($v, $kategori_ids, true) ? $v : 0;
+    }
+    try {
+        $json = json_encode($draft, JSON_UNESCAPED_UNICODE);
+        $by   = $_SESSION['user']['name'] ?? '';
+        $lid  = (int)$open_log['id'];
+        $stmt = $conn->prepare("INSERT INTO maintenance_draft (maintenance_log_id, data, updated_by)
+                                VALUES (?, ?, ?)
+                                ON DUPLICATE KEY UPDATE data = VALUES(data), updated_by = VALUES(updated_by)");
+        $stmt->bind_param("iss", $lid, $json, $by);
+        $stmt->execute();
+        echo json_encode(['status' => 'success', 'saved_at' => date('H:i:s')]);
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => 'Tabel maintenance_draft belum dibuat']);
+    }
+    exit;
+}
+
+// Muat draft terakhir untuk maintenance yang sedang berjalan
+$saved_draft = null;
+if ($open_log) {
+    try {
+        $stmt = $conn->prepare("SELECT data, DATE_FORMAT(updated_at, '%H:%i') AS hm, updated_by
+                                FROM maintenance_draft WHERE maintenance_log_id = ?");
+        $lid = (int)$open_log['id'];
+        $stmt->bind_param("i", $lid);
+        $stmt->execute();
+        if ($row_d = $stmt->get_result()->fetch_assoc()) {
+            $d = json_decode($row_d['data'], true);
+            if (is_array($d)) {
+                $d['_saved_hm'] = $row_d['hm'];
+                $d['_saved_by'] = $row_d['updated_by'];
+                $saved_draft = $d;
+            }
+        }
+    } catch (Throwable $e) {
+        // tabel maintenance_draft belum ada: lanjut tanpa draft
+    }
+}
+
+// =========================
 // SUBMIT FORM
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
@@ -436,6 +504,18 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         );
     }
     $stmt->execute();
+
+    // Form sudah final: hapus draft-nya
+    if ($open_log) {
+        try {
+            $lid = (int)$open_log['id'];
+            $stmt = $conn->prepare("DELETE FROM maintenance_draft WHERE maintenance_log_id = ?");
+            $stmt->bind_param("i", $lid);
+            $stmt->execute();
+        } catch (Throwable $e) {
+            // tabel belum ada: abaikan
+        }
+    }
 
     // UPDATE STATUS MACHINE
     $stmt = $conn->prepare("UPDATE machine SET status=1, repair_status='done' WHERE id=?");
@@ -823,9 +903,21 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                 <div class="text-sm-end">
                     <div class="text-muted small">Durasi maintenance</div>
                     <div class="elapsed-timer" id="elapsedTimer">00:00:00</div>
+                    <div class="small text-muted mt-1" id="draftStatus" aria-live="polite"></div>
                 </div>
             </div>
         </div>
+
+        <?php if ($saved_draft): ?>
+            <div class="alert alert-info d-flex align-items-start gap-2 mb-3" id="draftNotice">
+                <i class="bi bi-arrow-counterclockwise mt-1"></i>
+                <div>
+                    <strong>Isian sebelumnya dipulihkan.</strong>
+                    Terakhir disimpan pukul <?= htmlspecialchars($saved_draft['_saved_hm'] ?? '-') ?><?= !empty($saved_draft['_saved_by']) ? ' oleh ' . htmlspecialchars($saved_draft['_saved_by']) : '' ?>.
+                    <span class="d-block small">Foto dokumentasi belum tersimpan, silakan pilih / ambil ulang fotonya.</span>
+                </div>
+            </div>
+        <?php endif; ?>
 
         <form method="POST" enctype="multipart/form-data" id="maintenanceForm">
 
@@ -1413,6 +1505,7 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                                 engineHint.classList.add('d-none');
                                 suggestionBox.innerHTML = '';
                                 validateForm();
+                                queueDraft(); // memilih dari daftar tidak memicu event input
                             });
                             suggestionBox.appendChild(div);
                         });
@@ -1578,6 +1671,103 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
             });
         });
 
+        // =========================
+        // DRAFT ISIAN: simpan otomatis & pulihkan saat halaman dibuka ulang
+        // - Disimpan ~0,5 detik setelah user berhenti mengetik / mengubah pilihan
+        // - Juga dikirim sekali lagi lewat sendBeacon saat halaman ditutup / di-refresh
+        // - Foto tidak ikut disimpan (hanya diunggah saat submit)
+        // =========================
+        const DRAFT = <?= json_encode($saved_draft, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
+        const draftForm = document.getElementById('maintenanceForm');
+        const draftStatus = document.getElementById('draftStatus');
+        let draftTimer = null;
+        let draftDirty = false;
+        let formSubmitting = false;
+
+        function collectDraft() {
+            const body = new URLSearchParams({
+                action: 'save_draft'
+            });
+            body.set('perbaikan_type', document.querySelector('input[name="perbaikan_type"]:checked')?.value || '');
+            body.set('engine_valid', engineValid ? '1' : '0');
+            ['engine_type', 'engine_serial', 'kerusakan_engine', 'perbaikan_engine',
+                'kategori_engine', 'kerusakan_machine', 'perbaikan_machine', 'kategori_machine'
+            ].forEach(n => body.set(n, draftForm.elements[n]?.value || ''));
+            return body;
+        }
+
+        function setDraftStatus(text, cls) {
+            draftStatus.textContent = text;
+            draftStatus.className = 'small mt-1 ' + (cls || 'text-muted');
+        }
+
+        async function saveDraft() {
+            clearTimeout(draftTimer);
+            if (!draftDirty || formSubmitting) return;
+            draftDirty = false;
+            setDraftStatus('Menyimpan draft...');
+            try {
+                const res = await fetch(location.href, {
+                    method: 'POST',
+                    body: collectDraft(),
+                    credentials: 'same-origin'
+                });
+                const data = await res.json();
+                if (data.status !== 'success') throw new Error(data.message || 'gagal');
+                setDraftStatus('Draft tersimpan ' + data.saved_at.slice(0, 5), 'text-success');
+            } catch (err) {
+                draftDirty = true; // coba lagi pada perubahan berikutnya
+                setDraftStatus('Draft belum tersimpan', 'text-danger');
+            }
+        }
+
+        function queueDraft() {
+            draftDirty = true;
+            clearTimeout(draftTimer);
+            draftTimer = setTimeout(saveDraft, 500);
+        }
+        draftForm.addEventListener('input', queueDraft);
+        draftForm.addEventListener('change', queueDraft);
+        draftForm.addEventListener('submit', () => {
+            formSubmitting = true;
+            clearTimeout(draftTimer);
+        });
+
+        // Halaman ditutup / di-refresh: kirim sisa perubahan yang belum sempat tersimpan
+        function flushDraft() {
+            if (!draftDirty || formSubmitting) return;
+            draftDirty = false;
+            navigator.sendBeacon(location.href, collectDraft());
+        }
+        window.addEventListener('pagehide', flushDraft);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') flushDraft();
+        });
+
+        // Pulihkan isian dari draft (sebelum status request dipulihkan di bawah)
+        (function initDraft() {
+            if (!DRAFT) return;
+            const set = (name, val) => {
+                const el = draftForm.elements[name];
+                if (el && val !== undefined && val !== null && val !== '' && val !== 0) el.value = val;
+            };
+            ['engine_type', 'engine_serial', 'kerusakan_engine', 'perbaikan_engine',
+                'kerusakan_machine', 'perbaikan_machine', 'kategori_engine', 'kategori_machine'
+            ].forEach(n => set(n, DRAFT[n]));
+            // Tipe mesin hanya dianggap valid kalau dulu dipilih dari daftar
+            if (DRAFT.engine_type) engineValid = !!DRAFT.engine_valid;
+            document.querySelectorAll('.kategori-select').forEach(paintKategori);
+            if (DRAFT.perbaikan_type) {
+                const r = document.getElementById('type_' + DRAFT.perbaikan_type);
+                if (r) {
+                    r.checked = true;
+                    r.dispatchEvent(new Event('change')); // tampilkan form yang sesuai & jalankan validasi
+                }
+            }
+            document.querySelectorAll('.problem-input').forEach(ta => ta.dispatchEvent(new Event('input'))); // tinggi textarea
+            setDraftStatus('Draft dipulihkan (disimpan ' + (DRAFT._saved_hm || '-') + ')', 'text-success');
+        })();
+
         // Pulihkan isian & status kalau halaman dibuka ulang saat request sudah ada
         (function initRequests() {
             ['engine', 'machine'].forEach(sec => {
@@ -1595,7 +1785,12 @@ if ($row_elapsed && $row_elapsed['s'] !== null) $elapsed_sec = max(0, (int)$row_
                 lockSection(sec);
             });
             syncTypeRadios();
-            const type = (REQ.engine && REQ.machine) ? 'both' : REQ.engine ? 'engine' : REQ.machine ? 'machine' : null;
+            // Jenis laporan minimal harus mencakup bagian yang sudah direquest.
+            // Kalau draft sudah memilih jenis yang mencakupnya (mis. "Keduanya"), pertahankan.
+            const need = ['engine', 'machine'].filter(s => REQ[s]);
+            const cur = document.querySelector('input[name="perbaikan_type"]:checked')?.value;
+            const curOk = cur && need.every(s => cur === 'both' || cur === s);
+            const type = curOk ? cur : (need.length === 2 ? 'both' : need[0] || null);
             if (type) {
                 const r = document.getElementById('type_' + type);
                 r.checked = true;

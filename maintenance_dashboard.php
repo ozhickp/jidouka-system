@@ -165,6 +165,25 @@ if ($topRows) {
         // struktur tabel berbeda: popup tampil tanpa rincian, dashboard tetap jalan
     }
 }
+// Warna kategori problem: sama dengan form_maintenance.php (dicocokkan lewat nama).
+// Kategori baru yang belum terdaftar dapat warna dari palet cadangan.
+$kategoriWarna = [
+    'picking yard' => '#0d6efd', 'ms1' => '#6f42c1', 'ms2' => '#d63384',
+    'painting shop' => '#e8590c', 'assembly problem' => '#198754', 'koperasi' => '#0c8f7a',
+    'ppic' => '#0b7285', 'purchase part/delivery part from vendor' => '#795548',
+    'stop by management' => '#dc3545', 'quality' => '#a67c00', 'maintenance' => '#495057',
+];
+$kategoriCadangan = ['#6610f2', '#fd7e14', '#20c997', '#6c757d', '#e83e8c'];
+$catColors = [];
+try {
+    $cq = mysqli_query($conn, "SELECT name FROM problem_category ORDER BY sort_order, id");
+    $ci = 0;
+    while ($cq && ($c = mysqli_fetch_assoc($cq))) {
+        $catColors[$c['name']] = $kategoriWarna[strtolower(trim($c['name']))] ?? $kategoriCadangan[$ci % count($kategoriCadangan)];
+        $ci++;
+    }
+} catch (Throwable $ex) {
+}
 $periodLabel = $selectedYear > 0
     ? ($selectedMonth > 0 ? $monthNames[$selectedMonth] . ' ' . $selectedYear : 'Tahun ' . $selectedYear)
     : 'Semua periode';
@@ -192,6 +211,7 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
 $jsFlags  = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE;
 $jT5Detail = json_encode($t5Detail ?: new stdClass(), $jsFlags);
 $jPeriod   = json_encode($periodLabel, $jsFlags);
+$jCatColors = json_encode($catColors ?: new stdClass(), $jsFlags);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -841,17 +861,66 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
             margin-bottom: 12px;
         }
 
+        .dm-filter-label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #718096;
+            margin-bottom: 6px;
+        }
+
         .dm-chip {
-            background: #f1f5f9;
-            border: 1px solid #e2e8f0;
+            font: inherit;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #fff;
+            border: 1.5px solid var(--c, #cbd5e0);
             border-radius: 14px;
             padding: 3px 11px;
             font-size: 12px;
             color: #2d3748;
+            cursor: pointer;
+            transition: background .12s, color .12s;
+        }
+
+        .dm-chip:hover {
+            background: #f8fafc;
+        }
+
+        .dm-chip.on {
+            background: var(--c, #3b82f6);
+            color: #fff;
         }
 
         .dm-chip b {
-            color: #3b82f6;
+            font-weight: 800;
+        }
+
+        .dm-chip.all {
+            --c: #475569;
+        }
+
+        .dm-chip .dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: var(--c);
+        }
+
+        .dm-chip.on .dot {
+            background: #fff;
+        }
+
+        .dm-cat {
+            display: inline-block;
+            color: #fff;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.3;
+            border-radius: 5px;
+            padding: 2px 8px;
+            margin: 0 4px 3px 0;
+            white-space: normal;
         }
 
         .dm-table {
@@ -1023,7 +1092,9 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
 
         <!-- Top 5 doughnut (col 4, row 1) -->
         <div class="card">
-            <div class="card-label">Top 5 — Frekuensi Breakdown <span class="hint">· klik untuk lihat penyebab</span></div>
+            <div class="card-label">Top 5 — Frekuensi Breakdown 
+                <!-- <span class="hint">· klik untuk lihat penyebab</span> -->
+            </div>
             <div class="donut-wrap">
                 <div class="ch"><canvas id="cTop5"></canvas></div>
                 <div class="donut-legend" id="t5Legend"></div>
@@ -1063,7 +1134,7 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
 
         <!-- History bar chart (col 2-3, row 3) -->
         <div class="card span2c">
-            <div class="card-label">Durasi Downtime Terbaru (menit) <span class="hint">· terbaru di kanan</span></div>
+            <div class="card-label">Durasi Downtime Terbaru (menit)</div>
             <div class="ch"><canvas id="cHist"></canvas></div>
         </div>
 
@@ -1087,6 +1158,7 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
                 <button type="button" class="dm-x" id="t5Close" aria-label="Tutup">×</button>
             </div>
             <div class="dm-body">
+                <div class="dm-filter-label">Filter kategori</div>
                 <div class="dm-cats" id="t5Cats"></div>
                 <table class="dm-table">
                     <thead>
@@ -1125,6 +1197,7 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
         const hiStart = <?= $jHiStart ?>;
         const t5Detail = <?= $jT5Detail ?>;
         const periodLabel = <?= $jPeriod ?>;
+        const catColors = <?= $jCatColors ?>;
 
         const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
             '&': '&amp;',
@@ -1471,35 +1544,69 @@ $jPeriod   = json_encode($periodLabel, $jsFlags);
             return out.join('') || '<span class="dm-none">—</span>';
         };
 
-        function openT5(i) {
-            const name = t5Mach[i];
-            const rows = (t5Detail && t5Detail[name]) || [];
-            const totalMin = rows.reduce((a, r) => a + (Number(r.dur) || 0), 0);
+        const FALLBACK = ['#6610f2', '#fd7e14', '#20c997', '#6c757d', '#e83e8c'];
+        const catColor = n => {
+            if (catColors[n]) return catColors[n];
+            let h = 0;
+            for (const ch of String(n)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+            return n === 'Tanpa kategori' ? '#94a3b8' : FALLBACK[h % FALLBACK.length];
+        };
+        let t5Cur = null,
+            t5Sel = new Set();
 
-            document.getElementById('t5Sw').style.background = pie5[i];
-            document.getElementById('t5Title').textContent = name;
-            document.getElementById('t5Sub').textContent =
-                `${t5Tot[i]}x breakdown · total downtime ${fmtDur(totalMin)} · ${periodLabel}`;
+        function renderT5() {
+            const {
+                rows,
+                idx
+            } = t5Cur;
+            const catsOf = r => r.cats.length ? r.cats : ['Tanpa kategori'];
 
-            // ringkasan: berapa kali per kategori problem
+            // chip kategori: jumlah selalu dihitung dari semua data mesin ini
             const cnt = {};
-            rows.forEach(r => (r.cats.length ? r.cats : ['Tanpa kategori']).forEach(c => cnt[c] = (cnt[c] || 0) + 1));
-            document.getElementById('t5Cats').innerHTML = Object.entries(cnt)
-                .sort((a, b) => b[1] - a[1])
-                .map(([c, n]) => `<span class="dm-chip"><b>${n}x</b> ${esc(c)}</span>`).join('');
+            rows.forEach(r => catsOf(r).forEach(c => cnt[c] = (cnt[c] || 0) + 1));
+            const names = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || a.localeCompare(b));
+            document.getElementById('t5Cats').innerHTML =
+                `<button type="button" class="dm-chip all${t5Sel.size ? '' : ' on'}" data-cat=""><b>${rows.length}x</b> Semua</button>` +
+                names.map(n => `<button type="button" class="dm-chip${t5Sel.has(n) ? ' on' : ''}" style="--c:${esc(catColor(n))}" data-cat="${esc(n)}"><span class="dot"></span><b>${cnt[n]}x</b> ${esc(n)}</button>`).join('');
 
-            document.getElementById('t5Rows').innerHTML = rows.map(r => `<tr>
+            const shown = t5Sel.size ? rows.filter(r => catsOf(r).some(c => t5Sel.has(c))) : rows;
+            const totalMin = shown.reduce((a, r) => a + (Number(r.dur) || 0), 0);
+            document.getElementById('t5Sub').textContent = t5Sel.size ?
+                `Menampilkan ${shown.length} dari ${t5Tot[idx]}x breakdown · downtime ${fmtDur(totalMin)} · ${periodLabel}` :
+                `${t5Tot[idx]}x breakdown · total downtime ${fmtDur(totalMin)} · ${periodLabel}`;
+
+            document.getElementById('t5Rows').innerHTML = shown.map(r => `<tr>
                 <td class="nw">${esc(r.start)}</td>
                 <td class="nw">${r.dur === null ? 'berlangsung' : esc(fmtDur(r.dur))}</td>
-                <td>${esc(r.cats.join(', ') || '-')}</td>
+                <td>${catsOf(r).map(c => `<span class="dm-cat" style="background:${esc(catColor(c))}">${esc(c)}</span>`).join('')}</td>
                 <td>${textPair(r.pm, r.pe)}</td>
                 <td>${textPair(r.am, r.ae)}</td>
             </tr>`).join('');
-            document.getElementById('t5Empty').style.display = rows.length ? 'none' : 'block';
+            document.getElementById('t5Empty').style.display = shown.length ? 'none' : 'block';
+        }
 
+        function openT5(i) {
+            const name = t5Mach[i];
+            t5Cur = {
+                rows: (t5Detail && t5Detail[name]) || [],
+                idx: i
+            };
+            t5Sel = new Set();
+            document.getElementById('t5Sw').style.background = pie5[i];
+            document.getElementById('t5Title').textContent = name;
+            renderT5();
             t5Modal.classList.add('show');
             document.getElementById('t5Close').focus();
         }
+        document.getElementById('t5Cats').addEventListener('click', e => {
+            const b = e.target.closest('.dm-chip');
+            if (!b || !t5Cur) return;
+            const c = b.dataset.cat;
+            if (!c) t5Sel.clear();
+            else if (t5Sel.has(c)) t5Sel.delete(c);
+            else t5Sel.add(c);
+            renderT5();
+        });
 
         function closeT5() {
             t5Modal.classList.remove('show');

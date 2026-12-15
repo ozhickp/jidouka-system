@@ -127,6 +127,49 @@ $history = mysqli_query($conn, "
 $histRows = [];
 while ($r = mysqli_fetch_assoc($history)) $histRows[] = $r;
 
+// 5. Detail penyebab breakdown untuk Top 5 (dipakai popup saat pie chart diklik).
+//    Filter bulan/tahun/plant sama dengan card lain, jadi jumlahnya selalu cocok.
+$t5Detail = [];
+if ($topRows) {
+    $t5Names = implode(',', array_map(fn($r) => "'" . mysqli_real_escape_string($conn, $r['machine']) . "'", $topRows));
+    $t5Plant = $selectedPlant !== 'all' ? "AND m.plant = '" . mysqli_real_escape_string($conn, $selectedPlant) . "'" : "";
+    try {
+        $dq = mysqli_query($conn, "
+            SELECT m.machine_name AS machine,
+                   dl.downtime_start,
+                   TIMESTAMPDIFF(MINUTE, dl.downtime_start, dl.downtime_end) AS duration,
+                   ml.kerusakan_machine, ml.perbaikan_machine,
+                   ml.kerusakan_engine,  ml.perbaikan_engine,
+                   pcm.name AS cat_machine, pce.name AS cat_engine
+            FROM downtime_logs dl
+            JOIN maintenance_logs ml ON ml.id = dl.maintenance_logs_id
+            JOIN machine m ON m.id = ml.machine_id
+            LEFT JOIN problem_category pcm ON pcm.id = ml.category_machine_id
+            LEFT JOIN problem_category pce ON pce.id = ml.category_engine_id
+            WHERE m.machine_name IN ($t5Names) $t5Plant $dlRange
+            ORDER BY dl.downtime_start DESC
+            LIMIT 1000
+        ");
+        while ($dq && ($d = mysqli_fetch_assoc($dq))) {
+            $t5Detail[$d['machine']][] = [
+                'start' => date('d/m/Y H:i', strtotime($d['downtime_start'])),
+                'dur'   => $d['duration'] === null ? null : (int)$d['duration'],
+                'cats'  => array_values(array_unique(array_filter([$d['cat_machine'], $d['cat_engine']]))),
+                'pm'    => trim((string)$d['kerusakan_machine']),
+                'am'    => trim((string)$d['perbaikan_machine']),
+                'pe'    => trim((string)$d['kerusakan_engine']),
+                'ae'    => trim((string)$d['perbaikan_engine']),
+            ];
+        }
+    } catch (Throwable $ex) {
+        // struktur tabel berbeda: popup tampil tanpa rincian, dashboard tetap jalan
+    }
+}
+$periodLabel = $selectedYear > 0
+    ? ($selectedMonth > 0 ? $monthNames[$selectedMonth] . ' ' . $selectedYear : 'Tahun ' . $selectedYear)
+    : 'Semua periode';
+if ($selectedPlant !== 'all') $periodLabel .= ' · ' . ucwords($selectedPlant);
+
 // Summary stats
 $totalMachines   = count($dtRows);
 $totalBreakdown  = array_sum(array_column($dtRows, 'breakdown'));
@@ -146,6 +189,9 @@ $jMtbfVal = json_encode(array_column($mttrRows, 'mtbf'));
 $jHiLabel = json_encode(array_map(fn($r) => ($r['machine'] ?? '-'), $histRows));
 $jHiDur   = json_encode(array_column($histRows, 'duration'));
 $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downtime_start'])), $histRows));
+$jsFlags  = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE;
+$jT5Detail = json_encode($t5Detail ?: new stdClass(), $jsFlags);
+$jPeriod   = json_encode($periodLabel, $jsFlags);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -552,6 +598,320 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
             margin-right: 6px;
         }
 
+        /* ── Header card + tombol sortir ── */
+        .card-head {
+            display: flex;
+            flex-wrap: wrap;
+            /* judul panjang turun baris, tombol tidak pernah terpotong */
+            align-items: center;
+            justify-content: space-between;
+            gap: 4px 8px;
+            margin-bottom: 8px;
+            flex-shrink: 0;
+        }
+
+        .card-head .card-label {
+            flex: 1 1 170px;
+            min-width: 0;
+            margin-bottom: 0;
+            white-space: normal;
+            overflow: visible;
+            text-overflow: clip;
+            line-height: 1.3;
+        }
+
+        .card-label .hint {
+            font-weight: 600;
+            letter-spacing: 0;
+            text-transform: none;
+            color: #a0aec0;
+        }
+
+        .seg {
+            display: inline-flex;
+            flex-shrink: 0;
+            border: 1px solid #cbd5e0;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .seg button {
+            border: 0;
+            background: #f8fafc;
+            color: #4a5568;
+            font: inherit;
+            font-size: 10px;
+            font-weight: 700;
+            padding: 3px 9px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .seg button+button {
+            border-left: 1px solid #cbd5e0;
+        }
+
+        .seg button:hover {
+            background: #edf2f7;
+        }
+
+        .seg button.on {
+            background: #3b82f6;
+            color: #fff;
+        }
+
+        /* ── Daftar batang: nama utuh | batang + angka di ujungnya ── */
+        .bl-list {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            overflow-x: hidden;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+            padding-right: 4px;
+        }
+
+        .bl-list::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .bl-list::-webkit-scrollbar-thumb {
+            background: #cbd5e0;
+            border-radius: 3px;
+        }
+
+        /* baris membagi tinggi card secara rata, jadi 13 process selalu muat tanpa scroll */
+        .bl-row {
+            /* tinggi minimal 15px: kalau process banyak (Semua Plant / Semua Bulan)
+               baris tidak saling menumpuk, daftar tinggal di-scroll */
+            flex: 1 0 15px;
+            max-height: 26px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .bl-name {
+            flex: 0 0 46%;
+            font-size: 11px;
+            font-weight: 600;
+            color: #2d3748;
+            line-height: 1.1;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .bl-bar {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .bl-fill {
+            height: 10px;
+            border-radius: 3px;
+            flex-shrink: 0;
+            transition: width .4s ease;
+        }
+
+        .bl-val {
+            line-height: 1;
+            font-size: 11px;
+            font-weight: 800;
+            white-space: nowrap;
+        }
+
+        /* layar lebih kecil: nama & angka sedikit lebih kecil supaya tetap muat satu layar */
+        @media (max-width: 1700px) {
+            .bl-name {
+                flex-basis: 52%;
+                font-size: 10px;
+            }
+
+            .bl-val {
+                font-size: 10px;
+            }
+
+            .bl-fill {
+                height: 8px;
+            }
+        }
+
+        .bl-empty {
+            color: #a0aec0;
+            text-align: center;
+            padding: 20px 0;
+        }
+
+        /* ── Pie Top 5: bisa diklik ── */
+        .dl-item[data-idx] {
+            cursor: pointer;
+            border-radius: 4px;
+            padding: 2px 4px;
+            margin: -2px -4px;
+        }
+
+        .dl-item[data-idx]:hover {
+            background: #f0f5ff;
+        }
+
+        /* ── Popup penyebab breakdown ── */
+        .dm-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 10000;
+            background: rgba(15, 23, 42, .55);
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+        }
+
+        .dm-overlay.show {
+            display: flex;
+        }
+
+        .dm-box {
+            width: min(980px, 100%);
+            max-height: 88vh;
+            display: flex;
+            flex-direction: column;
+            background: #fff;
+            border-radius: 12px;
+            box-shadow: 0 20px 50px rgba(0, 0, 0, .35);
+            overflow: hidden;
+        }
+
+        .dm-head {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 14px 18px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .dm-sw {
+            width: 14px;
+            height: 14px;
+            border-radius: 4px;
+            flex-shrink: 0;
+        }
+
+        .dm-title {
+            font-size: 15px;
+            font-weight: 800;
+        }
+
+        .dm-sub {
+            font-size: 12px;
+            color: #718096;
+            margin-top: 2px;
+        }
+
+        .dm-x {
+            margin-left: auto;
+            border: 0;
+            background: #f1f5f9;
+            width: 30px;
+            height: 30px;
+            border-radius: 8px;
+            font-size: 20px;
+            line-height: 1;
+            cursor: pointer;
+            color: #4a5568;
+        }
+
+        .dm-x:hover {
+            background: #e2e8f0;
+        }
+
+        .dm-body {
+            overflow: auto;
+            padding: 14px 18px 18px;
+        }
+
+        .dm-cats {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 12px;
+        }
+
+        .dm-chip {
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 3px 11px;
+            font-size: 12px;
+            color: #2d3748;
+        }
+
+        .dm-chip b {
+            color: #3b82f6;
+        }
+
+        .dm-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        .dm-table th {
+            position: sticky;
+            top: -14px;
+            background: #f8fafc;
+            text-align: left;
+            font-size: 10px;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            color: #718096;
+            padding: 8px 10px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        .dm-table td {
+            padding: 8px 10px;
+            border-bottom: 1px solid #edf2f7;
+            vertical-align: top;
+            white-space: pre-line;
+            line-height: 1.4;
+        }
+
+        .dm-table td.nw {
+            white-space: nowrap;
+        }
+
+        .dm-tag {
+            display: inline-block;
+            font-size: 9px;
+            font-weight: 800;
+            text-transform: uppercase;
+            background: #e0ecff;
+            color: #2b6cb0;
+            border-radius: 4px;
+            padding: 1px 5px;
+            margin-right: 4px;
+        }
+
+        .dm-tag.e {
+            background: #ffe8d6;
+            color: #c05621;
+        }
+
+        .dm-none,
+        .dm-msg {
+            color: #a0aec0;
+        }
+
+        .dm-msg {
+            text-align: center;
+            padding: 24px 0;
+        }
+
         /* span helpers */
         .span2c {
             grid-column: span 2;
@@ -645,19 +1005,25 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
 
         <!-- Downtime bar (col 2, row 1) -->
         <div class="card">
-            <div class="card-label">Total Downtime per Process (menit)</div>
-            <div class="ch"><canvas id="cDtBar"></canvas></div>
+            <div class="card-head">
+                <div class="card-label">Total Downtime per Process (menit)</div>
+                <div class="seg" data-list="dt"><button type="button" data-mode="proc">Proses</button><button type="button" data-mode="val">Terbanyak</button></div>
+            </div>
+            <div class="bl-list" id="blDt"></div>
         </div>
 
         <!-- Breakdown count bar (col 3, row 1) -->
         <div class="card">
-            <div class="card-label">Jumlah Breakdown per Process</div>
-            <div class="ch"><canvas id="cBdBar"></canvas></div>
+            <div class="card-head">
+                <div class="card-label">Jumlah Breakdown per Process</div>
+                <div class="seg" data-list="bd"><button type="button" data-mode="proc">Proses</button><button type="button" data-mode="val">Terbanyak</button></div>
+            </div>
+            <div class="bl-list" id="blBd"></div>
         </div>
 
         <!-- Top 5 doughnut (col 4, row 1) -->
         <div class="card">
-            <div class="card-label">Top 5 — Frekuensi Breakdown</div>
+            <div class="card-label">Top 5 — Frekuensi Breakdown <span class="hint">· klik untuk lihat penyebab</span></div>
             <div class="donut-wrap">
                 <div class="ch"><canvas id="cTop5"></canvas></div>
                 <div class="donut-legend" id="t5Legend"></div>
@@ -668,27 +1034,36 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
 
         <!-- MTTR bar (col 2, row 2) -->
         <div class="card">
-            <div class="card-label">MTTR — Mean Time to Repair (menit)</div>
-            <div class="ch"><canvas id="cMttr"></canvas></div>
+            <div class="card-head">
+                <div class="card-label">MTTR — Mean Time to Repair (menit)</div>
+                <div class="seg" data-list="mttr"><button type="button" data-mode="proc">Proses</button><button type="button" data-mode="val">Terlama</button></div>
+            </div>
+            <div class="bl-list" id="blMttr"></div>
         </div>
 
         <!-- MTBF bar (col 3, row 2) -->
         <div class="card">
-            <div class="card-label">MTBF — Mean Time Between Failures (jam)</div>
-            <div class="ch"><canvas id="cMtbf"></canvas></div>
+            <div class="card-head">
+                <div class="card-label">MTBF — Mean Time Between Failures (jam)</div>
+                <div class="seg" data-list="mtbf"><button type="button" data-mode="proc">Proses</button><button type="button" data-mode="val">Terbesar</button></div>
+            </div>
+            <div class="bl-list" id="blMtbf"></div>
         </div>
 
         <!-- Availability progress list (col 4, row 2) -->
         <div class="card">
-            <div class="card-label">Availability per Process (%)</div>
-            <div class="av-list" id="avList"></div>
+            <div class="card-head">
+                <div class="card-label">Availability per Process (%)</div>
+                <div class="seg" data-list="av"><button type="button" data-mode="proc">Proses</button><button type="button" data-mode="val">Tertinggi</button></div>
+            </div>
+            <div class="bl-list" id="blAv"></div>
         </div>
 
         <!-- ── ROW 3 ── -->
 
         <!-- History bar chart (col 2-3, row 3) -->
         <div class="card span2c">
-            <div class="card-label">Durasi Downtime Terbaru (menit)</div>
+            <div class="card-label">Durasi Downtime Terbaru (menit) <span class="hint">· terbaru di kanan</span></div>
             <div class="ch"><canvas id="cHist"></canvas></div>
         </div>
 
@@ -698,6 +1073,36 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
             <div class="hist-list" id="histList"></div>
         </div>
 
+    </div>
+
+    <!-- Popup: penyebab breakdown dari potongan pie Top 5 -->
+    <div class="dm-overlay" id="t5Modal">
+        <div class="dm-box" role="dialog" aria-modal="true" aria-labelledby="t5Title">
+            <div class="dm-head">
+                <span class="dm-sw" id="t5Sw"></span>
+                <div>
+                    <div class="dm-title" id="t5Title"></div>
+                    <div class="dm-sub" id="t5Sub"></div>
+                </div>
+                <button type="button" class="dm-x" id="t5Close" aria-label="Tutup">×</button>
+            </div>
+            <div class="dm-body">
+                <div class="dm-cats" id="t5Cats"></div>
+                <table class="dm-table">
+                    <thead>
+                        <tr>
+                            <th>Waktu</th>
+                            <th>Durasi</th>
+                            <th>Kategori</th>
+                            <th>Penyebab / Problem</th>
+                            <th>Tindakan Perbaikan</th>
+                        </tr>
+                    </thead>
+                    <tbody id="t5Rows"></tbody>
+                </table>
+                <div class="dm-msg" id="t5Empty" style="display:none">Rincian penyebab tidak tersedia untuk periode ini.</div>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -718,10 +1123,20 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
         const hiLabel = <?= $jHiLabel ?>;
         const hiDur = <?= $jHiDur ?>;
         const hiStart = <?= $jHiStart ?>;
+        const t5Detail = <?= $jT5Detail ?>;
+        const periodLabel = <?= $jPeriod ?>;
+
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        } [c]));
 
         const pie5 = ['#3b82f6', '#ef4444', '#f59e0b', '#10b981', '#8b5cf6'];
         const avColors = avVal.map(v => v >= 98 ? '#38a169' : v >= 95 ? '#d97706' : '#e53e3e');
-        const hiColors = hiDur.map(v => v > 30 ? '#ef4444' : v > 15 ? '#f59e0b' : '#10b981');
+        const hiColors = hiDur.slice().reverse().map(v => v > 30 ? '#ef4444' : v > 15 ? '#f59e0b' : '#10b981');
 
         const tt = (extra = {}) => ({
             backgroundColor: '#1a202c',
@@ -733,76 +1148,130 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
             ...extra
         });
 
-        // Shared horizontal bar opts
-        function hbarOpts(unit, color) {
-            return {
-                indexAxis: 'y',
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: {
-                    legend: {
-                        display: false
-                    },
-                    tooltip: {
-                        ...tt(),
-                        callbacks: {
-                            label: c => ` ${c.raw} ${unit}`
-                        }
-                    }
-                },
-                scales: {
-                    x: {
-                        grid: {
-                            color: '#f0f2f5'
-                        },
-                        ticks: {
-                            color: '#718096'
-                        }
-                    },
-                    y: {
-                        grid: {
-                            display: false
-                        },
-                        ticks: {
-                            color: '#2d3748',
-                            font: {
-                                size: 10,
-                                weight: '600'
-                            }
-                        }
-                    }
-                }
-            };
-        }
+        // =========================
+        // DAFTAR BATANG (HTML) untuk Downtime, Breakdown, MTTR, MTBF, Availability
+        //  - urutan default: Process 1 → Process N (angka di nama process)
+        //  - tombol kedua mengurutkan dari nilai terbesar
+        //  - angka ditulis tepat di ujung batang, nama process tampil utuh
+        // =========================
+        const procNum = n => {
+            const m = /(\d+)/.exec(n);
+            return m ? parseInt(m[1], 10) : 1e6;
+        };
+        const byProc = (a, b) => procNum(a.name) - procNum(b.name) ||
+            a.name.localeCompare(b.name, 'id', {
+                numeric: true
+            });
 
-        // 1. Downtime bar
-        new Chart('cDtBar', {
-            type: 'bar',
-            data: {
-                labels: dtMach,
-                datasets: [{
-                    data: dtMin,
-                    backgroundColor: dtMin.map((v, i) => `rgba(59,130,246,${Math.max(0.4, 1 - i*0.05)})`),
-                    borderRadius: 4,
-                    borderSkipped: false
-                }]
+        const procMap = {};
+        dtMach.forEach((m, i) => {
+            procMap[m] = {
+                name: m,
+                down: Number(dtMin[i]) || 0,
+                bd: Number(dtBd[i]) || 0,
+                mttr: 0,
+                mtbf: 0,
+                av: 0
+            };
+        });
+        avMach.forEach((m, i) => {
+            const p = procMap[m] || (procMap[m] = {
+                name: m,
+                down: 0,
+                bd: 0
+            });
+            p.mttr = Number(mttrVal[i]) || 0;
+            p.mtbf = Number(mtbfVal[i]) || 0;
+            p.av = Number(avVal[i]) || 0;
+        });
+        const procs = Object.values(procMap).sort(byProc);
+
+        const avColor = v => v >= 98 ? '#38a169' : v >= 95 ? '#d97706' : '#e53e3e';
+        const LISTS = {
+            dt: {
+                el: 'blDt',
+                key: 'down',
+                color: () => '#3b82f6',
+                fmt: v => v.toLocaleString('id-ID')
             },
-            options: hbarOpts('menit', '#3b82f6')
+            bd: {
+                el: 'blBd',
+                key: 'bd',
+                color: () => '#ef4444',
+                fmt: v => v + 'x'
+            },
+            mttr: {
+                el: 'blMttr',
+                key: 'mttr',
+                color: () => '#f59e0b',
+                fmt: v => v
+            },
+            mtbf: {
+                el: 'blMtbf',
+                key: 'mtbf',
+                color: () => '#8b5cf6',
+                fmt: v => v
+            },
+            av: {
+                el: 'blAv',
+                key: 'av',
+                color: avColor,
+                fmt: v => v + '%',
+                scale: v => Math.max(0, v - 80) / 20 // skala 80–100% (sama seperti sebelumnya)
+            }
+        };
+
+        // Pilihan sortir diingat per card (hanya kenyamanan; aman kalau storage diblokir)
+        const sortMode = {};
+        Object.keys(LISTS).forEach(id => {
+            let v = 'proc';
+            try {
+                v = localStorage.getItem('dashSort_' + id) === 'val' ? 'val' : 'proc';
+            } catch (e) {}
+            sortMode[id] = v;
         });
 
-        // 2. Breakdown count
-        new Chart('cBdBar', {
-            type: 'bar',
-            data: {
-                labels: dtMach,
-                datasets: [{
-                    data: dtBd,
-                    backgroundColor: dtBd.map((v, i) => `rgba(239,68,68,${Math.max(0.4, 1 - i*0.05)})`),
-                    borderRadius: 4,
-                    borderSkipped: false
-                }]
-            },
-            options: hbarOpts('x breakdown', '#ef4444')
+        function renderList(id) {
+            const cfg = LISTS[id];
+            const box = document.getElementById(cfg.el);
+            if (!procs.length) {
+                box.innerHTML = '<div class="bl-empty">Belum ada data</div>';
+                return;
+            }
+            const rows = procs.slice();
+            if (sortMode[id] === 'val') rows.sort((a, b) => b[cfg.key] - a[cfg.key] || byProc(a, b));
+            const max = Math.max(0, ...rows.map(r => r[cfg.key]));
+            const scale = cfg.scale || (v => max > 0 ? v / max : 0);
+            box.innerHTML = rows.map(r => {
+                const v = r[cfg.key];
+                const w = Math.max(0, Math.min(1, scale(v))) * 70; // maks 70% lebar, sisanya untuk angka
+                const col = cfg.color(v);
+                return `<div class="bl-row" title="${esc(r.name)}: ${esc(cfg.fmt(v))}">
+                    <div class="bl-name">${esc(r.name)}</div>
+                    <div class="bl-bar">
+                        <div class="bl-fill" style="width:${w.toFixed(1)}%;background:${col}"></div>
+                        <span class="bl-val" style="color:${col}">${esc(cfg.fmt(v))}</span>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        document.querySelectorAll('.seg').forEach(seg => {
+            const id = seg.dataset.list;
+            const sync = () => seg.querySelectorAll('button').forEach(b =>
+                b.classList.toggle('on', b.dataset.mode === sortMode[id]));
+            seg.addEventListener('click', e => {
+                const b = e.target.closest('button');
+                if (!b) return;
+                sortMode[id] = b.dataset.mode;
+                try {
+                    localStorage.setItem('dashSort_' + id, b.dataset.mode);
+                } catch (err) {}
+                sync();
+                renderList(id);
+            });
+            sync();
+            renderList(id);
         });
 
         // Plugin: persentase horizontal (tegak) di tengah tiap potongan cincin donat
@@ -867,7 +1336,8 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
             const tot = dp.dataset.data.reduce((a, b) => a + Number(b), 0);
             const pct = tot ? (dp.raw / tot * 100).toFixed(1) : 0;
             el.innerHTML = `<div class="ct-title">${dp.label}</div>
-                <div><span class="ct-sw" style="background:${pie5[dp.dataIndex]}"></span>${dp.raw}x breakdown (${pct}%)</div>`;
+                <div><span class="ct-sw" style="background:${pie5[dp.dataIndex]}"></span>${dp.raw}x breakdown (${pct}%)</div>
+                <div style="margin-top:4px;color:#a0aec0;font-size:10px">Klik untuk lihat penyebab</div>`;
             const rect = chart.canvas.getBoundingClientRect();
             const x = rect.left + tooltip.caretX;
             const y = rect.top + tooltip.caretY;
@@ -901,6 +1371,12 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
                 responsive: true,
                 maintainAspectRatio: false,
                 cutout: '40%',
+                onClick: (evt, els) => {
+                    if (els.length) openT5(els[0].index);
+                },
+                onHover: (evt, els) => {
+                    evt.native.target.style.cursor = els.length ? 'pointer' : 'default';
+                },
                 plugins: {
                     legend: {
                         display: false
@@ -919,52 +1395,9 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
         t5Mach.forEach((m, i) => {
             const pct = t5Sum ? (t5Tot[i] / t5Sum * 100).toFixed(1) : 0;
             t5Legend.innerHTML += `
-    <div class="dl-item">
+    <div class="dl-item" data-idx="${i}" title="Klik untuk lihat penyebab">
       <div class="dl-sw" style="background:${pie5[i]}"></div>
       <div class="dl-name">${m}<small>${t5Tot[i]}x · ${pct}%</small></div>
-    </div>`;
-        });
-
-        // 4. MTTR
-        new Chart('cMttr', {
-            type: 'bar',
-            data: {
-                labels: avMach,
-                datasets: [{
-                    data: mttrVal,
-                    backgroundColor: 'rgba(245,158,11,.75)',
-                    borderRadius: 4,
-                    borderSkipped: false
-                }]
-            },
-            options: hbarOpts('menit', '#f59e0b')
-        });
-
-        // 5. MTBF
-        new Chart('cMtbf', {
-            type: 'bar',
-            data: {
-                labels: avMach,
-                datasets: [{
-                    data: mtbfVal,
-                    backgroundColor: 'rgba(139,92,246,.75)',
-                    borderRadius: 4,
-                    borderSkipped: false
-                }]
-            },
-            options: hbarOpts('jam', '#8b5cf6')
-        });
-
-        // 6. Availability progress list (HTML)
-        const avList = document.getElementById('avList');
-        avMach.forEach((m, i) => {
-            const v = avVal[i];
-            const col = v >= 98 ? '#38a169' : v >= 95 ? '#d97706' : '#e53e3e';
-            avList.innerHTML += `
-    <div class="av-row">
-      <div class="av-name" title="${m}">${m}</div>
-      <div class="av-bg"><div class="av-fill" style="width:${Math.max(0,v-80)/20*100}%;background:${col}"></div></div>
-      <div class="av-pct" style="color:${col}">${v}%</div>
     </div>`;
         });
 
@@ -972,9 +1405,9 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
         new Chart('cHist', {
             type: 'bar',
             data: {
-                labels: hiLabel,
+                labels: hiLabel.slice().reverse(),
                 datasets: [{
-                    data: hiDur,
+                    data: hiDur.slice().reverse(),
                     backgroundColor: hiColors,
                     borderRadius: 5,
                     borderSkipped: false
@@ -990,6 +1423,7 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
                     tooltip: {
                         ...tt(),
                         callbacks: {
+                            title: items => items[0].label + ' — ' + hiStart.slice().reverse()[items[0].dataIndex],
                             label: c => ` ${c.raw} menit`
                         }
                     }
@@ -1018,6 +1452,68 @@ $jHiStart = json_encode(array_map(fn($r) => date('d/m H:i', strtotime($r['downti
                     }
                 }
             }
+        });
+
+        // =========================
+        // POPUP: penyebab breakdown dari potongan pie Top 5
+        // =========================
+        const t5Modal = document.getElementById('t5Modal');
+        const fmtDur = min => {
+            min = Number(min) || 0;
+            const h = Math.floor(min / 60),
+                m = min % 60;
+            return h > 0 ? h + 'j ' + m + 'm' : m + 'm';
+        };
+        const textPair = (m, e) => {
+            const out = [];
+            if (m) out.push(`<div><span class="dm-tag">Machine</span>${esc(m)}</div>`);
+            if (e) out.push(`<div><span class="dm-tag e">Engine</span>${esc(e)}</div>`);
+            return out.join('') || '<span class="dm-none">—</span>';
+        };
+
+        function openT5(i) {
+            const name = t5Mach[i];
+            const rows = (t5Detail && t5Detail[name]) || [];
+            const totalMin = rows.reduce((a, r) => a + (Number(r.dur) || 0), 0);
+
+            document.getElementById('t5Sw').style.background = pie5[i];
+            document.getElementById('t5Title').textContent = name;
+            document.getElementById('t5Sub').textContent =
+                `${t5Tot[i]}x breakdown · total downtime ${fmtDur(totalMin)} · ${periodLabel}`;
+
+            // ringkasan: berapa kali per kategori problem
+            const cnt = {};
+            rows.forEach(r => (r.cats.length ? r.cats : ['Tanpa kategori']).forEach(c => cnt[c] = (cnt[c] || 0) + 1));
+            document.getElementById('t5Cats').innerHTML = Object.entries(cnt)
+                .sort((a, b) => b[1] - a[1])
+                .map(([c, n]) => `<span class="dm-chip"><b>${n}x</b> ${esc(c)}</span>`).join('');
+
+            document.getElementById('t5Rows').innerHTML = rows.map(r => `<tr>
+                <td class="nw">${esc(r.start)}</td>
+                <td class="nw">${r.dur === null ? 'berlangsung' : esc(fmtDur(r.dur))}</td>
+                <td>${esc(r.cats.join(', ') || '-')}</td>
+                <td>${textPair(r.pm, r.pe)}</td>
+                <td>${textPair(r.am, r.ae)}</td>
+            </tr>`).join('');
+            document.getElementById('t5Empty').style.display = rows.length ? 'none' : 'block';
+
+            t5Modal.classList.add('show');
+            document.getElementById('t5Close').focus();
+        }
+
+        function closeT5() {
+            t5Modal.classList.remove('show');
+        }
+        document.getElementById('t5Close').addEventListener('click', closeT5);
+        t5Modal.addEventListener('click', e => {
+            if (e.target === t5Modal) closeT5();
+        });
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape') closeT5();
+        });
+        document.getElementById('t5Legend').addEventListener('click', e => {
+            const it = e.target.closest('.dl-item[data-idx]');
+            if (it) openT5(parseInt(it.dataset.idx, 10));
         });
 
         // 8. History list (HTML)
